@@ -1,0 +1,152 @@
+"""桌面进程的权限与启动检查。使用只读查询替身，无需创建窗口或系统事件监听。"""
+
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != 'darwin', reason='macOS 桌面适配')
+
+
+@pytest.fixture
+def desktop():
+    pytest.importorskip('PySide6.QtWidgets')
+    pytest.importorskip('qfluentwidgets')
+    from zzz_od.macos import desktop
+
+    return desktop
+
+
+@pytest.mark.parametrize('missing', ['辅助功能', '输入监控'])
+def test_hotkeys_start_once_after_permission_refresh(desktop, monkeypatch, missing):
+    ctx = object.__new__(desktop.MacDesktopContext)
+    ctx.ready_for_application = True
+    ctx._btn_listener_started = ctx._btn_listener_closed = False
+    ctx.btn_listener = Mock()
+    states = {'辅助功能': True, '屏幕录制': False, '模拟输入': False, '输入监控': True}
+    states[missing] = False
+    monkeypatch.setattr(desktop, 'read_permissions', lambda: states)
+
+    ctx._start_btn_listener()
+    ctx.btn_listener.start.assert_not_called()
+
+    states[missing] = True
+    assert ctx.enable_authorized_listener(states)
+    assert ctx.enable_authorized_listener(states)
+    ctx.btn_listener.start.assert_called_once_with()
+
+
+def test_refresh_updates_permission_text_settings_link_and_key_recording(desktop, monkeypatch):
+    card = Mock()
+    states = {'辅助功能': True, '屏幕录制': True, '模拟输入': True, '输入监控': False}
+    monkeypatch.setattr(desktop, 'read_permissions', lambda: states)
+    opener = Mock()
+    monkeypatch.setattr(desktop.QDesktopServices, 'openUrl', opener)
+
+    card.ctx.enable_authorized_listener.return_value = False
+    desktop.DesktopPermissionCard.refresh(card)
+    card.key_recording_available.emit.assert_called_with(False)
+    card.privacy_button.setVisible.assert_called_with(True)
+    assert '输入监控未授权' in card.setContent.call_args.args[0]
+    opener.assert_not_called()
+    desktop.DesktopPermissionCard._open_privacy(card)
+    assert opener.call_args.args[0].toString().endswith('?Privacy_ListenEvent')
+
+    states['输入监控'] = True
+    card.ctx.enable_authorized_listener.return_value = True
+    desktop.DesktopPermissionCard.refresh(card)
+    card.key_recording_available.emit.assert_called_with(True)
+    card.privacy_button.setVisible.assert_called_with(False)
+    assert '输入监控已授权' in card.setContent.call_args.args[0]
+
+
+@pytest.mark.parametrize('installed,game_path', [(True, ''), (False, '旧游戏路径')])
+def test_preflight_checks_registered_cloud_bundle(desktop, monkeypatch, installed, game_path):
+    from one_dragon.utils import yolo_config_utils
+    from zzz_od.gui.dialog.pre_flight_check_dialog import check_pre_flight
+    from zzz_od.macos import window
+
+    monkeypatch.setattr(window, 'cloud_client_url', lambda: object() if installed else None)
+    monkeypatch.setattr(yolo_config_utils, 'is_model_existed', lambda *_: True)
+    ctx = SimpleNamespace(
+        game_account_config=SimpleNamespace(game_path=game_path),
+        model_config=SimpleNamespace(flash_classifier='test'),
+    )
+    issues = check_pre_flight(ctx)
+    assert [name for name, _, _ in issues] == ([] if installed else ['未找到已安装的云·绝区零客户端'])
+
+
+def test_script_settings_use_mac_controls_and_permission_gated_recording(desktop, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from one_dragon.base.config.yaml_config import YamlConfig
+    from one_dragon.envs.env_config import EnvConfig
+    from one_dragon_qt.widgets.setting_card import key_setting_card
+    from zzz_od.gui.view.setting.app_setting_interface import AppSettingInterface
+
+    app = QApplication.instance() or QApplication([])
+    ctx = object.__new__(desktop.MacDesktopContext)
+    ctx.ready_for_application = False
+    ctx.env_config = object.__new__(EnvConfig)
+    YamlConfig.__init__(ctx.env_config, 'env', is_mock=True)
+    ctx.env_config.developer_mode = True
+    states = {'辅助功能': True, '屏幕录制': True, '模拟输入': True, '输入监控': False}
+    monkeypatch.setattr(desktop, 'read_permissions', lambda: states)
+    listener = Mock()
+    monkeypatch.setattr(key_setting_card, 'PcButtonListener', listener)
+
+    pages = AppSettingInterface(ctx)
+    page = pages.findChild(desktop.MacSettingEnvInterface, 'setting_env_interface')
+    pages.pivot.widget(page.objectName()).click()
+    assert pages.stacked_widget.currentWidget() is page
+    app.processEvents()
+    app.processEvents()
+    assert not hasattr(page, 'screenshot_method_opt')
+    assert not hasattr(page, 'pip_source_opt')
+    assert page.proxy_type_opt.isEnabled() and page.copy_screenshot_opt.isEnabled()
+    assert page.developer_mode_opt.isEnabled() and not page.debug_opt.isHidden()
+    page.key_debug_input.btn.click()
+    assert not page.key_group.isEnabled()
+    listener.assert_not_called()
+
+    states['输入监控'] = True
+    page.on_interface_shown()
+    assert page.key_group.isEnabled()
+    page.key_debug_input.btn.click()
+    listener.return_value.start.assert_called_once()
+    old_key = ctx.env_config.key_debug
+    page.key_debug_input._on_key_press('f6')
+    assert ctx.env_config.key_debug == 'f6'
+    listener.return_value.stop.assert_called_once()
+    assert ctx.env_config.file_path is None
+    page.key_debug_input._on_key_signal(old_key)
+
+    calls = []
+    monkeypatch.setattr(ctx, 'init', lambda: calls.append(ctx.env_config.is_debug))
+    initial = ctx.env_config.is_debug
+    page.debug_opt.btn.setChecked(not initial)
+    assert not calls
+    app.processEvents()
+    page.debug_opt.btn.setChecked(initial)
+    app.processEvents()
+    assert calls == [not initial, initial]
+    assert ctx.env_config.is_debug == initial
+    pages.close()
+
+
+def test_async_reinit_from_worker_runs_on_qt_main_thread(desktop):
+    from threading import Thread, current_thread, main_thread
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    ctx = object.__new__(desktop.MacDesktopContext)
+    threads = []
+    ctx.init = lambda: threads.append(current_thread())
+    worker = Thread(target=ctx.init_async)
+    worker.start()
+    worker.join()
+    assert not threads
+    app.processEvents()
+    assert threads == [main_thread()]

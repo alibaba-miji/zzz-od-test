@@ -12,7 +12,6 @@ from unittest.mock import patch
 from one_dragon.utils import app_utils
 
 
-@unittest.skipUnless(os.name == 'nt', '版本查询使用 Windows 启动标志')
 class TestExeVersionEncoding(unittest.TestCase):
     """通过真实管道验证编码边界，不启动游戏或启动器。"""
 
@@ -32,7 +31,9 @@ class TestExeVersionEncoding(unittest.TestCase):
 
         def run_fixture(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
             self.assertEqual(command, ['test-launcher.exe', '--version'])
-            self.assertEqual(kwargs['env']['__COMPAT_LAYER'], 'RunAsInvoker')
+            expected_layer = 'RunAsInvoker' if os.name == 'nt' else original_env['__COMPAT_LAYER']
+            self.assertEqual(kwargs['env'].get('__COMPAT_LAYER'), expected_layer)
+            self.assertEqual(kwargs['creationflags'], getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
             self.assertEqual(kwargs['env'].get('PYTHONUTF8'), original_env['PYTHONUTF8'])
             script = (
@@ -65,7 +66,7 @@ class TestExeVersionEncoding(unittest.TestCase):
     def test_utf8_output_with_non_utf8_locale(self) -> None:
         """不能为兼容本地编码而破坏 UTF-8 版本输出。"""
         self.assertEqual(
-            self.query_version('启动器 v2.6.0\n'.encode('utf-8')),
+            self.query_version('启动器 v2.6.0\n'.encode()),
             'v2.6.0',
         )
 
