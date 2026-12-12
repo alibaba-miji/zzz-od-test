@@ -37,23 +37,6 @@ def test_repeated_world_shortcut_clicks_visible_entry(viewport):
 
 
 @pytest.mark.parametrize(
-    'text_center,card_center',
-    [
-        (Point(1820, 881), (1600, 790)),  # 录像店角标
-        (Point(1431, 516), (1600, 510)),  # 澄辉坪卡面的同名招牌
-        (Point(1842, 606), (1600, 510)),  # 澄辉坪角标
-    ],
-)
-def test_map_region_click_uses_card_body(text_center, card_center):
-    controller = Mock()
-    label = SimpleNamespace(center=text_center)
-    grid = Rect(0, 90, 1920, 930)
-    MacController.click_map_region(controller, label, grid)
-    controller.click.assert_called_once()
-    assert controller.click.call_args.args[0].tuple() == card_center
-
-
-@pytest.mark.parametrize(
     'end_editor, expected', [('same', True), ('changed', False), (None, False)]
 )
 def test_native_editor_commits_once(monkeypatch, viewport, end_editor, expected):

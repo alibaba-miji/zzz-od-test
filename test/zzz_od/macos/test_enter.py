@@ -1,6 +1,7 @@
 """云大厅和游戏使用同一 Operation，截图脚本不接触本机窗口。"""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -17,8 +18,11 @@ from one_dragon.base.operation.operation_round_result import OperationRoundResul
 from one_dragon.base.screen import screen_utils
 from one_dragon.base.screen.screen_loader import ScreenContext
 from zzz_od.macos import enter
+from zzz_od.macos.screens import CloudScreenContext
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.enter_game.enter_game import EnterGame
+from zzz_od.operation.enter_game.open_game import OpenGame
+from zzz_od.operation.enter_game.switch_account import SwitchAccount
 
 
 class _Enter(WatchdogOperationMixin, EnterGame):
@@ -27,13 +31,12 @@ class _Enter(WatchdogOperationMixin, EnterGame):
 
 @pytest.fixture
 def cloud(test_context, monkeypatch):
-    loader = ScreenContext()
+    loader = CloudScreenContext()
     loader.reload()
-    enter.load_cloud_screens(loader)
     ctrl = FixtureController(test_context)
     monkeypatch.setattr(test_context, 'controller', ctrl)
     monkeypatch.setattr(test_context, 'screen_loader', loader)
-    monkeypatch.setattr(test_context, 'cloud_entry', enter.cloud_entry, raising=False)
+    monkeypatch.setattr(ctrl, 'cloud_session', enter.MacCloudSession(test_context), raising=False)
     return test_context, ctrl
 
 
@@ -246,3 +249,32 @@ def test_entry_waits_for_fresh_frame_after_launcher_recovers_focus(cloud, monkey
     assert result.result == OperationRoundResultEnum.RETRY
     assert result.status == ('切回云客户端，等待窗口画面' if recovered else '云游戏窗口不可见或没有有效画面')
     assert not ctrl.recorded_clicks and not ctrl.recorded_inputs
+
+
+def test_cloud_open_uses_window_and_skips_native_hdr(cloud, monkeypatch):
+    ctx, controller = cloud
+    open_window = Mock()
+    monkeypatch.setattr(controller.game_win, 'open', open_window, raising=False)
+    monkeypatch.setattr(controller, 'init_game_win', Mock(), raising=False)
+    monkeypatch.setattr(controller, 'active_window', Mock())
+    disable_hdr = Mock()
+    enable_hdr = Mock()
+    monkeypatch.setattr('zzz_od.operation.enter_game.open_game.DisableAutoHDR', disable_hdr)
+    monkeypatch.setattr('zzz_od.operation.enter_game.open_game.EnableAutoHDR', enable_hdr)
+    op = OpenGame(ctx)
+    with fast_sleep(op):
+        assert op.open_game().is_success
+        assert op.wait_game().is_success
+    open_window.assert_called_once_with()
+    controller.active_window.assert_called_once_with()
+    disable_hdr.assert_not_called()
+    enable_hdr.assert_not_called()
+
+
+def test_cloud_switch_refuses_before_menu_or_login(cloud):
+    ctx, controller = cloud
+    op = SwitchAccount(ctx)
+    assert not op.need_check_game_win
+    result = op.open_menu()
+    assert result.is_fail and result.status == '云客户端仅支持当前已登录账号'
+    assert not controller.recorded_clicks and not controller.recorded_inputs

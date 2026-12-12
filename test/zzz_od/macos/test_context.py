@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -15,7 +16,8 @@ if sys.platform != 'darwin':
     pytest.skip('需要 macOS 云客户端适配', allow_module_level=True)
 
 from zzz_od.application.charge_plan.charge_plan_app import ChargePlanApp
-from zzz_od.macos.context import CloudCvService, MacCloudContext
+from zzz_od.macos.enter import MacCloudSession
+from zzz_od.macos.screens import CloudCvService
 
 
 def test_charge_reads_compressed_resource_bar(test_context):
@@ -53,9 +55,9 @@ def test_cloud_account_matches_current_instance(mode, indices, reject):
     )
     if reject:
         with pytest.raises(RuntimeError):
-            MacCloudContext.check_cloud_account(ctx)
+            MacCloudSession(ctx).validate_account()
     else:
-        MacCloudContext.check_cloud_account(ctx)
+        MacCloudSession(ctx).validate_account()
 
 
 @pytest.mark.parametrize('active', [False, True])
@@ -79,3 +81,32 @@ def test_compressed_badges_exclude_earned_level(test_context):
     assert sorted(x for x, _ in centers) == pytest.approx(
         [88, 434, 780, 1126, 1817], abs=4
     )
+
+
+def test_plain_game_context_binds_real_mac_controller_before_switch(monkeypatch, test_context):
+    from zzz_od.context.zzz_context import ZContext, get_cloud_session
+    from zzz_od.controller.zzz_pc_controller import ZPcController
+    from zzz_od.macos.controller import MacController
+    from zzz_od.operation.enter_game.open_game import OpenGame
+    from zzz_od.operation.enter_game.switch_account import SwitchAccount
+
+    # 使用真实的 Mac 驱动类型和 ZContext 装配，仅替换外设的构造及打开函数。
+    ctx = object.__new__(ZContext)
+    ctx.__dict__.update(vars(test_context))
+    ctx.controller = None
+    monkeypatch.setattr(ZPcController, '__init__', lambda self, **kwargs: None)
+    ZContext.init_controller(ctx)
+    assert isinstance(ctx.controller, MacController)
+    session = get_cloud_session(ctx)
+    assert isinstance(session, MacCloudSession)
+    assert ctx.controller.cloud_session is session
+    monkeypatch.setattr(ctx.controller, 'game_win', Mock(), raising=False)
+    op = OpenGame(ctx)
+    monkeypatch.setattr(op, 'round_success', Mock())
+    op.open_game()
+    ctx.controller.game_win.open.assert_called_once_with()
+    switch = SwitchAccount(ctx)
+    result = switch.open_menu()
+    assert result.is_fail and result.status == session.account_switch_error
+    ctx.controller = Mock()
+    assert get_cloud_session(ctx) is None

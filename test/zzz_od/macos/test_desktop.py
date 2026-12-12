@@ -1,5 +1,6 @@
 """桌面进程的权限与启动检查。使用只读查询替身，无需创建窗口或系统事件监听。"""
 
+import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -90,6 +91,10 @@ def test_script_settings_use_mac_controls_and_permission_gated_recording(desktop
     ctx.ready_for_application = False
     ctx.env_config = object.__new__(EnvConfig)
     YamlConfig.__init__(ctx.env_config, 'env', is_mock=True)
+    ctx.repo_config = Mock()
+    ctx.repo_config.get_source_options.return_value = []
+    ctx.repo_config.get_source_default.return_value = ''
+    ctx.env_config.repo_config = ctx.repo_config
     ctx.env_config.developer_mode = True
     states = {'辅助功能': True, '屏幕录制': True, '模拟输入': True, '输入监控': False}
     monkeypatch.setattr(desktop, 'read_permissions', lambda: states)
@@ -102,8 +107,10 @@ def test_script_settings_use_mac_controls_and_permission_gated_recording(desktop
     assert pages.stacked_widget.currentWidget() is page
     app.processEvents()
     app.processEvents()
-    assert not hasattr(page, 'screenshot_method_opt')
-    assert not hasattr(page, 'pip_source_opt')
+    assert page.screenshot_method_opt.isHidden()
+    assert not page.pip_source_opt.isVisibleTo(page)
+    assert not page.pip_choose_best_btn.isVisibleTo(page)
+    assert page.proxy_type_opt.isVisibleTo(page)
     assert page.proxy_type_opt.isEnabled() and page.copy_screenshot_opt.isEnabled()
     assert page.developer_mode_opt.isEnabled() and not page.debug_opt.isHidden()
     page.key_debug_input.btn.click()
@@ -150,3 +157,61 @@ def test_async_reinit_from_worker_runs_on_qt_main_thread(desktop):
     assert not threads
     app.processEvents()
     assert threads == [main_thread()]
+
+
+def test_mac_game_settings_keep_keyboard_bindings_and_permissions(desktop, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from one_dragon.base.config.yaml_config import YamlConfig
+    from zzz_od.config.game_config import GameConfig, GameKeyAction
+    from zzz_od.gui.view.setting.app_setting_interface import AppSettingInterface
+
+    app = QApplication.instance() or QApplication([])
+    ctx = object.__new__(desktop.MacDesktopContext)
+    ctx.ready_for_application = False
+    ctx.game_config = object.__new__(GameConfig)
+    YamlConfig.__init__(ctx.game_config, 'game', is_mock=True)
+    states = {'辅助功能': True, '屏幕录制': True, '模拟输入': True, '输入监控': False}
+    monkeypatch.setattr(desktop, 'read_permissions', lambda: states)
+
+    pages = AppSettingInterface(ctx)
+    page = pages.findChild(desktop.MacSettingGameInterface, 'setting_game_interface')
+    page.on_interface_shown()
+    app.processEvents()
+    assert set(page._key_cards) == set(GameKeyAction)
+    for action, card in page._key_cards.items():
+        assert card.adapter.field == f'key_{action.value.value}'
+        assert card.adapter.config is ctx.game_config
+    assert '输入监控未授权' in page.permissions.contentLabel.text()
+    assert not page._keyboard_group.isEnabled()
+    assert not hasattr(page, 'background_mode_switch')
+    states['输入监控'] = True
+    page.on_interface_shown()
+    assert page._keyboard_group.isEnabled()
+    pages.close()
+
+
+@pytest.mark.parametrize('failure', [FileNotFoundError('script missing'), subprocess.TimeoutExpired('onedragon', 105)])
+def test_mcp_runner_reports_launcher_error(desktop, monkeypatch, failure):
+    from zzz_od.gui.view.devtools import mcp_service_interface as page
+    from zzz_od.macos import mcp_service
+
+    command = Mock(side_effect=failure)
+    monkeypatch.setattr(mcp_service.subprocess, 'run', command)
+    monkeypatch.setattr(page, '_query_run_status', lambda port: 'idle')
+    runner = page.McpServiceRunner('start', page.DEFAULT_MCP_PORT)
+    messages = []
+    runner.finished.connect(lambda message, status: messages.append((message, status)))
+    runner.run()
+    assert len(messages) == 1
+    assert 'start 失败' in messages[0][0] and messages[0][1] == 'idle'
+
+
+def test_mcp_restart_stops_on_failed_stop(desktop, monkeypatch):
+    from zzz_od.macos import mcp_service
+
+    command = Mock(return_value=subprocess.CompletedProcess([], 1, '任务仍在运行'))
+    monkeypatch.setattr(mcp_service.subprocess, 'run', command)
+    assert mcp_service.control_server('restart', 23001) == '任务仍在运行'
+    command.assert_called_once()
+    assert command.call_args.args[0][-1] == 'stop'

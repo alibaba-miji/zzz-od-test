@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 
 
-def test_native_client_delegates_battle_defeat_to_screen_navigation(monkeypatch):
-    op = BackToNormalWorld(SimpleNamespace())
+@pytest.mark.parametrize('context_factory', [SimpleNamespace, Mock])
+def test_native_client_delegates_battle_defeat_to_screen_navigation(monkeypatch, context_factory):
+    op = BackToNormalWorld(context_factory())
     monkeypatch.setattr(op, 'check_and_update_current_screen', lambda: '迷失之地-战斗失败')
     navigate = Mock(return_value=op.round_success('大世界-普通'))
     monkeypatch.setattr(op, 'round_by_goto_screen', navigate)

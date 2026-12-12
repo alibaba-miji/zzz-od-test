@@ -7,9 +7,39 @@ import sys
 import threading
 import unittest
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import pytest
 
 from one_dragon.utils import app_utils
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_finder_launches_registered_project_bundle(tmp_path, monkeypatch, restart):
+    from PySide6 import QtCore
+
+    bundle = tmp_path / '应用程序' / '绝区零一条龙.app'
+    bundle.mkdir(parents=True)
+    registration = tmp_path / '.install' / 'macos' / 'gui-path'
+    registration.parent.mkdir(parents=True)
+    registration.write_text(str(bundle))
+    monkeypatch.setattr(app_utils.os_utils, 'get_work_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    run = Mock()
+    monkeypatch.setattr(subprocess, 'run', run)
+    application = Mock()
+    monkeypatch.setattr(QtCore, 'QCoreApplication', application)
+
+    app_utils.start_one_dragon(restart=restart)
+    flags = ['-n'] if restart else []
+    run.assert_called_once_with(['/usr/bin/open', *flags, str(bundle)], check=True)
+    assert application.quit.call_count == int(restart)
+
+    run.side_effect = subprocess.CalledProcessError(1, 'open')
+    application.reset_mock()
+    with pytest.raises(subprocess.CalledProcessError):
+        app_utils.start_one_dragon(restart=restart)
+    application.quit.assert_not_called()
 
 
 class TestExeVersionEncoding(unittest.TestCase):
