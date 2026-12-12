@@ -1,6 +1,7 @@
 """前台输入、有效帧重试及焦点丢失时的按键收尾。"""
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -8,6 +9,7 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 
+from one_dragon.base.controller.controller_base import ControllerBase
 from one_dragon.base.geometry.point import Point
 from one_dragon.base.geometry.rectangle import Rect
 from one_dragon.base.operation.operation import Operation
@@ -102,6 +104,32 @@ def test_game_node_retries_missing_frame_then_receives_new_frame(monkeypatch):
     assert op._execute_one_round().is_success
     assert op.last_screenshot is image
     handle.assert_called_once_with(op)
+
+
+def test_missing_frame_policy_is_scoped_to_one_operation_thread(monkeypatch):
+    controller = object.__new__(MacController)
+    ControllerBase.__init__(controller)
+    frame = np.ones((2, 3, 3), dtype=np.uint8)
+    capture = Mock(side_effect=[frame, None, None, None])
+    controller.game_win = SimpleNamespace(capture=capture, is_win_valid=False)
+    controller.btn_controller = Mock()
+    op = Operation(SimpleNamespace(controller=controller))
+    monkeypatch.setattr(op, '_after_round_wait', lambda **_: None)
+
+    def read_in_both_threads(current):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            _, preview = worker.submit(controller.screenshot).result(timeout=5)
+        assert preview is None
+        controller.screenshot()
+        return current.round_success()
+
+    op._current_node = OperationNode('截图预览与任务同时运行', read_in_both_threads)
+    result = op._execute_one_round()
+    assert result.result == OperationRoundResultEnum.RETRY
+    assert result.status == '未取得有效的游戏画面'
+    # 同一线程已经退出任务轮次，独立预览恢复可选截图契约。
+    assert controller.screenshot()[1] is None
+    assert capture.call_count == 4
 
 
 @pytest.mark.parametrize('controller_class,need_window,auto_capture', [
