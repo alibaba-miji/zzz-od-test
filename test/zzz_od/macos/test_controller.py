@@ -4,7 +4,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, PropertyMock, call
 
 import numpy as np
 import pytest
@@ -170,13 +170,56 @@ def test_locked_cursor_uses_game_shortcut(viewport, action, key):
     ctrl.btn_controller.mouse.press.assert_not_called()
 
 
+@pytest.mark.parametrize('pc_alt', [False, True])
+def test_missed_event_area_click_retries_without_mouse_down(monkeypatch, viewport, pc_alt):
+    controller = object.__new__(MacController)
+    buttons = MagicMock()
+    controller.btn_controller = buttons
+    buttons.require_view.return_value = viewport
+    # 云客户端仍锁定光标，系统没有把指针移动到请求的事件区域。
+    cursor = PropertyMock(return_value=viewport.point(Point(10, 10)))
+    monkeypatch.setattr(type(buttons.mouse), 'position', cursor, raising=False)
+    monkeypatch.setattr(mac.time, 'sleep', lambda _: None)
+    area = SimpleNamespace(center=Point(80, 45), pc_alt=pc_alt, gamepad_key=None)
+    loader = SimpleNamespace(get_area=Mock(return_value=area))
+    op = Operation(SimpleNamespace(controller=controller, screen_loader=loader))
+
+    def click_event(current):
+        return current.round_by_click_area('零号空洞-事件', '空白')
+
+    op._current_node = OperationNode('画面识别', click_event, screenshot_before_round=False)
+    result = op._execute_one_round()
+
+    assert result.result == OperationRoundResultEnum.RETRY
+    assert result.status == '点击失败 空白'
+    loader.get_area.assert_called_once_with('零号空洞-事件', '空白')
+    cursor.assert_any_call(viewport.point(area.center))
+    assert buttons.press.call_args_list == ([call('alt', None)] if pc_alt else [])
+    assert buttons.release.call_args_list == ([call('alt')] if pc_alt else [])
+
+
 def test_resize_between_move_and_press_sends_no_mouse_down(viewport):
     ctrl = object.__new__(MacController)
     ctrl.btn_controller = MagicMock()
     ctrl.btn_controller.require_view.side_effect = [viewport, None]
-    with pytest.raises(RuntimeError):
-        ctrl.click(Point(12, 15))
+    assert ctrl.click(Point(12, 15)) is False
     ctrl.btn_controller.press.assert_not_called()
+
+
+@pytest.mark.parametrize('device_error', [RuntimeError, OSError])
+def test_mouse_device_error_propagates_and_releases_alt(monkeypatch, viewport, device_error):
+    ctrl = object.__new__(MacController)
+    ctrl.btn_controller = MagicMock()
+    ctrl.btn_controller.require_view.return_value = viewport
+    cursor = PropertyMock(side_effect=device_error('模拟设备故障'))
+    monkeypatch.setattr(type(ctrl.btn_controller.mouse), 'position', cursor, raising=False)
+    monkeypatch.setattr(mac.time, 'sleep', lambda _: None)
+
+    with pytest.raises(device_error, match='模拟设备故障'):
+        ctrl.click(Point(10, 10), pc_alt=True)
+
+    ctrl.btn_controller.press.assert_called_once_with('alt', None)
+    ctrl.btn_controller.release.assert_called_once_with('alt')
 
 
 def test_drag_releases_on_exception(viewport):
