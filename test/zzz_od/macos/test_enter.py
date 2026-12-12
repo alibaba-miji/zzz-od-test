@@ -5,10 +5,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
-
-from one_dragon.base.operation.operation_round_result import OperationRoundResultEnum
-from one_dragon.base.screen import screen_utils
-from one_dragon.base.screen.screen_loader import ScreenContext
 from test.harness.fixture_controller import (
     FixtureController,
     WatchdogOperationMixin,
@@ -16,6 +12,10 @@ from test.harness.fixture_controller import (
     fast_sleep,
     reset_running_state,
 )
+
+from one_dragon.base.operation.operation_round_result import OperationRoundResultEnum
+from one_dragon.base.screen import screen_utils
+from one_dragon.base.screen.screen_loader import ScreenContext
 from zzz_od.macos import enter
 from zzz_od.operation.back_to_normal_world import BackToNormalWorld
 from zzz_od.operation.enter_game.enter_game import EnterGame
